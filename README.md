@@ -41,11 +41,14 @@ When all rotations/shifts are `32` (`rol64(x, 32) == ror64(x, 32)` just swaps th
 4. Since `F = C ^ G(S, c_s)`, testing this invariant depends **only on `(S, c_s)`**, eliminating `D` completely. Either an exhaustive $2^{32} \times 2$ C scan (~3–4s on 1 core) or a SAT solver (CaDiCaL in ~9s) immediately recovers the unique `(S, c_s)`.
 5. Once `(S, c_s)` is known, `L_lo = lo32(F) = lo32(C ^ G(S, c_s))` is fixed. Because `c1 < 2^32`, `L_lo ≡ 2·lo32(c1·D) - hi32(c1·D) + c1·b_d (mod 2^32)`, and since `2^33 ≡ -1 (mod 2^33 + 1)`, this lifts to `2·c1·D ≡ V (mod 2^33 + 1)` — solving `D` in **closed form in $O(1)$** (at most ~4 candidates) without even a second brute-force loop!
 
-More generally, for any rotation amount `r`, `gcd(2^r - 1, 2^64 - 1) = 2^gcd(r, 64) - 1`. Even non-32 **even** rotations (e.g., `r = 16` or `r = 40`) still leak a `gcd(r, 64)`-bit modular invariant on `p - rol64(p, r)` modulo `2^gcd(r, 64) - 1`.
+More generally, for any cyclic rotation `r`:
+- On the subtraction side, `gcd(2^r - 1, 2^64 - 1) = 2^gcd(r, 64) - 1`. Even non-32 **even** rotations (e.g., `r = 40` → `mod 255`, `r = 50` → `mod 3`) leak a fold invariant `p - rot(p, r) ∈ {0, 1} (mod 2^gcd(r, 64) - 1)`.
+- On the addition side, `gcd(2^r + 1, 2^64 - 1)` is **always ≥ 3** for every `r` (even odd `r` satisfies `3 | 2^r + 1`), leaking `p + rot(p, r) ∈ {0, 2} (mod 3)` (~0.585 bits per check).
 
 ### How `hardened` Fixes It
-- Samples four **strictly odd** rotation/shift amounts from `[7..57]` (`gcd(r, 64) == 1`), which reduces `gcd(2^r - 1, 2^64 - 1)` to `1` (zero modular invariant leaked) and eliminates all power-of-2 limb boundaries (2/4/8/16/32-bit).
-- Enforces pairwise **non-complementary** rotation magnitudes (`min(r_i, 64 - r_i)` all distinct) so `rol(v, r)` and `ror(v, 64 - r)` never alias.
+- Uses **strictly odd** rotations in `[7..57]` (or mid-range odd `>>` in `[19..37]`) on the subtraction mixer (`gcd(2^r - 1, 2^64 - 1) == 1`, **0 bits** of fold invariant and no power-of-2 limb boundaries).
+- Uses **mid-range odd non-cyclic right shifts (`>>`) in `[19..37]`** on the addition mixer instead of cyclic rotations, eliminating the `mod 3` fold invariant of `v + rot(v, r)` completely (**0.000 bits** leaked on every intermediate and output).
+- Enforces pairwise **non-complementary** shift/rotation magnitudes (`min(r_i, 64 - r_i)` all distinct) so no two operations alias.
 - Uses **balanced full-width 64-bit odd multipliers** (bit 63 set, Hamming weight 24–40) instead of 32-bit multipliers, preventing small-multiplier `lo`/`hi` folding.
 - Supports `--rounds 2` (or higher) to compose multiple full nonlinear diffusion rounds per check.
 
@@ -55,13 +58,13 @@ More generally, for any rotation amount `r`, `gcd(2^r - 1, 2^64 - 1) = 2^gcd(r, 
 
 ```bash
 # 1. Reproduce the 32-bit rotation decoupling bug:
-python3 scripts/point_func/point_func_gen.py --mode buggy32 --target 67676767 --checks 2 --seed 42
+python3 point_func_gen.py --mode buggy32 --target 67676767 --checks 2 --seed 42
 
-# 2. Generate a hardened point function (no 32-bit limb decoupling):
-python3 scripts/point_func/point_func_gen.py --mode hardened --target 6767676767676767 --checks 2 --rounds 2 --seed 42
+# 2. Generate a hardened point function (zero modular fold invariants):
+python3 point_func_gen.py --mode hardened --target 6767676767676767 --checks 2 --rounds 2 --seed 42
 
 # 3. Hex target and custom check count:
-python3 scripts/point_func/point_func_gen.py --mode hardened --target 0xdeadbeefcafebabe --checks 3 --seed 7
+python3 point_func_gen.py --mode hardened --target 0xdeadbeefcafebabe --checks 3 --seed 7
 ```
 
 ### CLI Options

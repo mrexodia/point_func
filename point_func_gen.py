@@ -7,10 +7,11 @@ Modes:
                multipliers, reproducing the half-word decoupling flaw
                (S = lo+hi, D = lo-hi, lo32(p - rol32(p)) + hi32(...) in {0, -1})
                and the mod (2^33 + 1) closed-form inversion of D.
-  - hardened : Uses strictly odd, non-complementary rotations/shifts in [7..57]
-               (gcd(r, 64) == 1, eliminating all 2^gcd(r,64)-1 modular
-               invariants and power-of-2 limb boundaries) and balanced full
-               64-bit odd multipliers across two feed-forward mixers f(x) ^ g(x).
+  - hardened : Uses strictly odd, non-complementary rotations in [7..57] on the
+               subtraction mixer (gcd(2^r - 1, 2^64 - 1) = 1, zero fold leak),
+               mid-range odd right shifts in [19..37] on the addition mixer
+               (closing the mod-3 leak of v + rot(v, r) since 3 | 2^odd + 1),
+               and balanced full 64-bit odd multipliers across f(x) ^ g(x).
 """
 
 from __future__ import annotations
@@ -103,7 +104,7 @@ def _rand_hardened_mul64(rng: random.Random) -> int:
     """Full-width 64-bit odd multiplier with balanced Hamming weight."""
     while True:
         c = rng.getrandbits(64) | 1 | (1 << 63)
-        if 24 <= c.bit_count() <= 40:
+        if 24 <= bin(c).count("1") <= 40:
             return c
 
 
@@ -121,22 +122,41 @@ def make_branch_buggy32(rng: random.Random, force_decoupled: bool = False) -> Br
 
 def make_branch_hardened(rng: random.Random) -> BranchSpec:
     """
-    Fully hardened mixer branch:
-      - Strictly odd rotations/shifts in [7..57] (gcd(r, 64) == 1), killing all
-        gcd(2^r - 1, 2^64 - 1) = 2^gcd(r, 64) - 1 modular invariants and all
-        power-of-2 limb boundaries (2/4/8/16/32-bit).
-      - Pairwise non-complementary magnitudes (min(r_i, 64 - r_i) all distinct)
-        so rol(v, r) and ror(v, 64 - r) never alias.
+    Fully hardened mixer branch (0.000 bits of modular fold invariant):
+      - Subtraction mixer uses strictly odd rotations in [7..57] (or mid-range
+        odd right shifts in [19..37]), so gcd(2^r - 1, 2^64 - 1) == 1 (zero
+        fold leak on v - op(v, r) and no power-of-2 limb boundaries).
+      - Addition mixer uses mid-range odd right shifts in [19..37] instead of
+        cyclic rotations, closing the mod-3 fold invariant of v + rot(v, r)
+        (since 2^odd + 1 is always divisible by 3, whereas v + (v >> r) has
+        zero modular fold invariant).
+      - Pairwise non-complementary shift/rotation magnitudes
+        (min(r_i, 64 - r_i) all distinct) so no two operations alias.
       - Balanced full-width 64-bit odd multipliers (bit 63 set, popcount 24..40).
     """
-    odd_mags = list(range(7, 32, 2))  # 7, 9, ..., 31 (13 odd canonical magnitudes)
-    chosen = rng.sample(odd_mags, 4)
-    r1, r2, r3, r4 = (m if rng.getrandbits(1) else 64 - m for m in chosen)
+    mid_odd_shifts = list(range(19, 38, 2))  # 19, 21, ..., 37
+    # Pick r3, r4 for the addition mixer (shr) with distinct canonical magnitudes
+    r3 = rng.choice(mid_odd_shifts)
+    used_mags = {min(r3, 64 - r3)}
+    r4 = rng.choice([r for r in mid_odd_shifts if min(r, 64 - r) not in used_mags])
+    used_mags.add(min(r4, 64 - r4))
+
+    op2 = rng.choice(["rol", "ror", "shr"])
+    if op2 == "shr":
+        r2 = rng.choice([r for r in mid_odd_shifts if min(r, 64 - r) not in used_mags])
+    else:
+        m2 = rng.choice([m for m in range(7, 32, 2) if m not in used_mags])
+        r2 = m2 if rng.getrandbits(1) else 64 - m2
+    used_mags.add(min(r2, 64 - r2))
+
+    m1 = rng.choice([m for m in range(7, 32, 2) if m not in used_mags])
+    r1 = m1 if rng.getrandbits(1) else 64 - m1
+
     return BranchSpec(
         op1=rng.choice(["rol", "ror"]), r1=r1, c1=_rand_hardened_mul64(rng),
-        op2=rng.choice(["rol", "ror", "shr"]), r2=r2,
-        op3=rng.choice(["rol", "ror"]), r3=r3, c2=_rand_hardened_mul64(rng),
-        op4=rng.choice(["rol", "ror", "shr"]), r4=r4,
+        op2=op2, r2=r2,
+        op3="shr", r3=r3, c2=_rand_hardened_mul64(rng),
+        op4="shr", r4=r4,
     )
 
 
